@@ -164,9 +164,15 @@ async function discoverRelay() {
   } catch (e) { /* оставляем прошлый адрес, если был */ }
   return RELAY_URL;
 }
-async function apiRaw(action, payload = {}, retried = false) {
+async function apiRaw(action, payload = {}, attempt = 0) {
+  // Адрес туннеля периодически меняется (serveo перезапускает соединение) — несколько попыток с обновлением адреса.
+  const maxAttempt = action === 'favorite' ? 1 : 4;
   if (!RELAY_URL) await discoverRelay();
   if (!RELAY_URL) {
+    if (attempt < maxAttempt) {
+      await new Promise((r) => setTimeout(r, 700 + attempt * 700));
+      return apiRaw(action, payload, attempt + 1);
+    }
     const err = new Error('Сервер Yuvan Web (ПК-релей) пока не найден. Включите ПК и запустите Yuvan Relay, затем нажмите «Найти сервер».');
     err.noRelay = true;
     throw err;
@@ -175,29 +181,32 @@ async function apiRaw(action, payload = {}, retried = false) {
   const started = performance.now();
   let res, data;
   try {
-    res = await fetch(RELAY_URL + '/api', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-yuvan-cookie': cookie },
-      body: JSON.stringify({ action, ...payload }),
-    });
-    data = await res.json();
+    const ctl = new AbortController();
+    const tid = setTimeout(() => ctl.abort(), 25000);
+    try {
+      res = await fetch(RELAY_URL + '/api', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-yuvan-cookie': cookie },
+        body: JSON.stringify({ action, ...payload }),
+        signal: ctl.signal,
+      });
+      data = await res.json();
+    } finally { clearTimeout(tid); }
   } catch (e) {
-    if (!retried) {
-      const old = RELAY_URL;
+    if (attempt < maxAttempt) {
+      await new Promise((r) => setTimeout(r, 500 + attempt * 700));
       await discoverRelay();
-      if (RELAY_URL && RELAY_URL !== old) return apiRaw(action, payload, true);
-      await new Promise((r) => setTimeout(r, 800));
-      return apiRaw(action, payload, true);
+      return apiRaw(action, payload, attempt + 1);
     }
     log('ERR', 'API ' + action, e.message || 'сеть');
-    const err = new Error('Сервер Yuvan Web недоступен: ПК выключен или релей не запущен. Включите ПК и нажмите «Найти сервер».');
+    const err = new Error('Сервер Yuvan Web недоступен: ПК выключен или релей не запущен. Включите ПК и нажмите «Повторить» (или «Найти сервер» на экране входа).');
     err.noRelay = true;
     throw err;
   }
-  if (res.status >= 500 && !retried) {
-    const old = RELAY_URL;
+  if (res.status >= 500 && attempt < maxAttempt) {
+    await new Promise((r) => setTimeout(r, 500 + attempt * 700));
     await discoverRelay();
-    if (!RELAY_URL || RELAY_URL !== old) { await new Promise((r) => setTimeout(r, 400)); return apiRaw(action, payload, true); }
+    return apiRaw(action, payload, attempt + 1);
   }
   const ms = Math.round(performance.now() - started);
   if (action !== 'login' && action !== 'rates') {
