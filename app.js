@@ -128,7 +128,7 @@ function freshState() {
     theme: LS.get('theme', 'dark'),
     rates: LS.get('rates', { jpyRub100: 54.69, usdJpy: 151.33, usdRub: 82.76, eurRub: 88.61, date: '' }),
     au: { query: '', filters: {}, page: 1, listSize: 20, sort: LS.get('sort_au', ''), data: null, loading: false, error: '', options: null, suggest: [], showSuggest: false },
-    st: { query: '', filters: { status: 'sold' }, page: 1, listSize: 50, sort: LS.get('sort_st', ''), data: null, loading: false, error: '', options: null, suggest: [], showSuggest: false },
+    st: { query: '', filters: { status: 'sold' }, page: 1, listSize: 50, sort: LS.get('sort_st', 'date:desc'), data: null, loading: false, error: '', options: null, suggest: [], showSuggest: false },
     fav: { list: 1, page: 1, data: null, loading: false, error: '', loadedList: 0 },
     detail: null, detailId: '', detailPrefix: '', detailLoading: false, detailError: '',
     calc: { params: null, result: null, loading: false, error: '' },
@@ -854,7 +854,7 @@ function lotCard(l, isStats, fallbackName) {
       <div class="lot-sub">${esc(l.auction)}${l.auctionDate ? ' · ' + esc(fmtDateTime(l.auctionDate, l.auctionTime)) : ''}</div>
       <div class="lot-sub">${esc(fmtMileage(l.mileageKm))} · ${esc(fmtEngine(l.volumeCc, l.powerHp))}</div>
       <div class="lot-tags">${tags}${l.status ? `<span class="tag">${esc(l.status)}</span>` : ''}</div>
-      <div class="price-row"><span class="price">${fmtMoney(priceMain)}</span>${subs.length ? `<span class="price-sub">${esc(subs.join(' · '))}</span>` : ''}</div>
+      <div class="price-row"><span class="price">${priceMain > 0 ? fmtMoney(priceMain) : (isStats ? 'Нет цены' : 'Цена уточняется')}</span>${subs.length ? `<span class="price-sub">${esc(subs.join(' · '))}</span>` : ''}</div>
     </div>
     <div class="lot-actions">
       <button class="btn small" onclick="event.stopPropagation();App.calcForLot(${J(l.id)}, ${J(l.urlPrefix)})">Под ключ</button>
