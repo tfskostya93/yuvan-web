@@ -1326,7 +1326,7 @@ async function openLot(id, prefix) {
   try {
     const lot = await api('lot', { id, prefix: prefix || 'aj' });
     S.detail = lot; S.detailLoading = false;
-    S.calc.params = calcParamsFromLot(lot);
+    S.calc.params = calcParamsFromLot(lot, findLot(lot.id));
     addHistory(lot);
     const auto = S.autoCalc; S.autoCalc = false;
     render();
@@ -1340,15 +1340,16 @@ async function openLot(id, prefix) {
 function closeDetail() { S.view = ''; S.detail = null; S.autoCalc = false; render(); }
 function calcForLot(id, prefix) { S.autoCalc = true; openLot(id, prefix); }
 
-function calcParamsFromLot(lot) {
+function calcParamsFromLot(lot, cached) {
   const cf = lot.calcForm || {}; const checked = lot.calcChecked || [];
+  cached = cached || findLot(lot.id) || {};
   const num = (v) => { const n = parseInt(v, 10); return isNaN(n) ? null : n; };
   let price = num(cf.price2);
-  if (price === null || price < 100) price = lot.priceFinishJpy || lot.priceStartJpy || lot.averageJpy || 0;
-  let year = num(cf.year); if (year === null || year < 1900) year = num(lot.year);
+  if (price === null || price < 100) price = cached.priceFinishJpy || cached.priceStartJpy || cached.averageJpy || 0;
+  let year = num(cf.year); if (year === null || year < 1900) year = num(cached.year);
   let fuel = num(cf.fuel); if (![1, 2, 3, 4, 5].includes(fuel)) fuel = 2;
-  let volume = num(cf.VOLUME); if (!(volume > 0)) volume = fuel === 3 ? 0 : (num(lot.volumeCc) || 0);
-  let power = num(cf.PS); if (!(power > 0)) power = num(lot.powerHp) || 0;
+  let volume = num(cf.VOLUME); if (!(volume > 0)) volume = fuel === 3 ? 0 : (num(cached.volumeCc) || 0);
+  let power = num(cf.PS); if (!(power > 0)) power = num(cached.powerHp) || 0;
   const powerEl = num(cf.PS_el) || 0;
   return {
     price2: price ? String(price) : '', year: year ? String(year) : '', volume: volume > 0 ? String(volume) : '',
