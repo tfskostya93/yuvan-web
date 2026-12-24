@@ -1,7 +1,7 @@
 // app_01_core.js
 'use strict';
 /* Yuvan Web — PWA (Liquid Glass). Логика портирована из core/ и android/ (Сессии 1–6.5). */
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const PIN = '4729';
 const EDGE_BASE = 'https://ndbldxkgbvgoeriyrulx.supabase.co/functions/v1/yuvan';
 let CAT = null;
@@ -162,7 +162,7 @@ function freshState() {
     saved: LS.get('saved', []), notes: LS.get('notes', {}), history: LS.get('history', []), compare: LS.get('compare', []),
     logs: LS.get('logs', []), verbose: LS.get('verbose', false),
     deferredPrompt: null,
-    devTab: 'all', devQuery: '', devResult: '', pinError: '',
+    devTab: 'all', devQuery: '', devResult: '', devHealth: '', pinError: '',
     tapCount: 0, tapTimer: null, longPressTimer: null, longPressed: false,
   };
 }
@@ -244,9 +244,34 @@ async function apiRaw(action, payload = {}, attempt = 0) {
     throw err;
   }
   if (!res.ok) throw new Error((data && (data.message || data.error)) || 'Ошибка сервера');
+  const shape = apiShapeError(action, data);
+  if (shape) {
+    log('ERR', 'Структура ответа ' + action, shape);
+    const err = new Error('Сайт изменился — данные могут быть неполными (' + shape + '). Попробуйте позже или обновите страницу.');
+    err.structure = true;
+    throw err;
+  }
   return data;
 }
 async function api(action, payload = {}) { return apiRaw(action, payload); }
+// Мягкая проверка структуры ответа: пустые/некорректные данные не показываем «молча».
+function apiShapeError(action, data) {
+  if (!data || typeof data !== 'object') return 'пустой ответ';
+  if (action === 'search') {
+    if (!data.navi || typeof data.navi !== 'object' || !Array.isArray(data.lots)) return 'нет списка лотов или навигации';
+  } else if (action === 'lot') {
+    if (!data.id || !data.calcForm || typeof data.calcForm !== 'object' || !Array.isArray(data.photos)) return 'неполная карточка лота';
+  } else if (action === 'calc') {
+    if (!Array.isArray(data.results) || data.results.length < 2 || !Array.isArray(data.results[0]) || !Array.isArray(data.results[1])) return 'неожиданный формат расчёта';
+  } else if (action === 'rates') {
+    if (typeof data.usdJpy !== 'number' || !(data.usdJpy > 0) || typeof data.jpyRub100 !== 'number') return 'курсы не найдены';
+  } else if (action === 'favorite') {
+    if (typeof data.ok !== 'boolean') return 'неожиданный ответ избранного';
+  } else if (action === 'login') {
+    if (!data.ok || !data.cookie) return data.message || 'сервер не выдал сессию';
+  }
+  return '';
+}
 
 // ---------- вход ----------
 function renderLogin(msg) {
@@ -2136,6 +2161,26 @@ async function devTestLoader() {
   } catch (e) { S.devResult = 'Ошибка: ' + (e.message || e); toast(S.devResult); }
   if (S.view === 'dev') renderDev();
 }
+async function devCheckRelay() {
+  try {
+    if (!RELAY_URL) await discoverRelay();
+    if (!RELAY_URL) { S.devHealth = 'Релей не найден — включите ПК и запустите Yuvan Relay'; log('ERR', 'Проверка релея', S.devHealth); }
+    else {
+      const r = await fetch(RELAY_URL + '/api/health', { cache: 'no-store' });
+      const d = await r.json();
+      const secs = d.sections || {};
+      const js = d.journal_summary || {};
+      S.devHealth = `Релей v${d.version || '?'} · ` + Object.keys(secs).map((k) => `${k}: ${(secs[k] || {}).state || '—'}`).join(' · ') +
+        ` · запросов ${js.total ?? 0}, ошибок ${js.failed ?? 0}`;
+      log('API', 'Проверка релея', S.devHealth);
+    }
+  } catch (e) {
+    S.devHealth = 'Релей недоступен: ' + (e.message || e);
+    log('ERR', 'Проверка релея', S.devHealth);
+  }
+  toast('Проверка релея завершена');
+  if (S.view === 'dev') renderDev();
+}
 async function devClearCache() {
   try {
     S.au.options = null; S.st.options = null;
@@ -2168,13 +2213,16 @@ function renderDev() {
       ${spec('Сохранённых поисков', String(S.saved.length))}
       ${spec('История / заметки / сравнение', `${S.history.length} / ${Object.keys(S.notes || {}).length} / ${S.compare.length}`)}
       ${spec('Журнал', `${S.logs.length} строк`)}
+      ${spec('Релей', RELAY_URL ? RELAY_URL.replace(/^https:\/\//, '') : 'не найден')}
     </div>
     <div class="chips mt">
       <button class="btn small" onclick="App.devTestLoader()">Тест запроса loader</button>
+      <button class="btn small" onclick="App.devCheckRelay()">Проверить релей</button>
       <button class="btn small" onclick="App.devClearCache()">Очистить кэш</button>
       <button class="btn small ghost danger" onclick="App.devClearLogs()">Очистить логи</button>
     </div>
     ${S.devResult ? `<div class="muted" style="margin-top:8px">${esc(S.devResult)}</div>` : ''}
+    ${S.devHealth ? `<div class="muted" style="margin-top:6px">${esc(S.devHealth)}</div>` : ''}
     <label class="check-item" style="margin-top:10px"><input type="checkbox" ${S.verbose ? 'checked' : ''} onchange="App.setVerbose(this.checked)"> Подробное логирование</label>
   </section>
   <section class="glass panel">
@@ -2221,7 +2269,10 @@ async function bootApp() {
       else if (S.view === 'detail' && S.detail) renderDetail();
       else if (S.view === '') renderMain();
     }
-  }).catch(() => {});
+  }).catch((e) => {
+    log('ERR', 'Курсы /calc', e.message || String(e));
+    toast('Курсы не загружены: ' + (e.message || 'ошибка связи'));
+  });
 }
 
 const App = {
@@ -2293,7 +2344,7 @@ const App = {
   setFavList, loadFavorites, favPage, removeFavorite, toggleFavorite, saveNote,
   onGalleryScroll, galleryTo, openSheetModal, calcInput, calcCheck, runCalc,
   setTheme, logout, installPwa, clearHistory,
-  openPinModal, submitPin, devSetTab, devFilterLogs, devCopyLogs, devClearLogs, setVerbose, devTestLoader, devClearCache, renderDevLogs, closeDev,
+  openPinModal, submitPin, devSetTab, devFilterLogs, devCopyLogs, devClearLogs, setVerbose, devTestLoader, devCheckRelay, devClearCache, renderDevLogs, closeDev,
   renderMain,
 };
 window.App = App;
