@@ -1,7 +1,7 @@
 // app_01_core.js
 'use strict';
 /* Yuvan Web — PWA (Liquid Glass). Логика портирована из core/ и android/ (Сессии 1–6.5). */
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const PIN = '4729';
 const EDGE_BASE = 'https://ndbldxkgbvgoeriyrulx.supabase.co/functions/v1/yuvan';
 let CAT = null;
@@ -106,6 +106,31 @@ function initCatalog() {
   NAME_TO_ID = {}; ID_TO_NAME = {};
   CAT.m.forEach(([id, name]) => { NAME_TO_ID[String(name).toUpperCase()] = id; ID_TO_NAME[id] = name; });
   ALL_VENDOR_IDS = CAT.m.map((x) => x[0]).join(',');
+}
+
+// Единый VehicleCatalog: отдельный файл vehicle_catalog.json + проверка sha256; при сбое — кэш/встроенный.
+async function loadVehicleCatalog() {
+  let cached = null;
+  try { cached = LS.get('vc', null); } catch (e) {}
+  try {
+    const [jr, sr] = await Promise.all([fetch('./vehicle_catalog.json'), fetch('./vehicle_catalog.sha256')]);
+    if (jr.ok && sr.ok) {
+      const buf = await jr.arrayBuffer();
+      const shaText = (await sr.text()).trim().split(/\s+/)[0].toLowerCase();
+      if (window.crypto && crypto.subtle) {
+        const dig = await crypto.subtle.digest('SHA-256', buf);
+        const hex = Array.from(new Uint8Array(dig)).map((b) => b.toString(16).padStart(2, '0')).join('');
+        if (hex === shaText) {
+          const vc = JSON.parse(new TextDecoder('utf-8').decode(buf));
+          if (vc && Array.isArray(vc.brands) && vc.brands.length) {
+            CAT.vc = vc; LS.set('vc', vc); _vcBodyIndexRef = null;
+            return;
+          }
+        }
+      }
+    }
+  } catch (e) {}
+  if (cached && Array.isArray(cached.brands)) { CAT.vc = cached; _vcBodyIndexRef = null; }
 }
 function labelColour(v, options) {
   const list = (options && options.colours) || CAT.co.map(([label, value]) => ({ label, value }));
@@ -277,6 +302,45 @@ const RU_MODELS = {
 };
 const DEFAULT_AUCTIONS = ['AUCNET', 'AUCNET Sakidori Satei', 'Aux Mobility', 'BAYAUC', 'CAA Chubu', 'CAA Gifu', 'CAA Tohoku', 'CAA Tokyo', 'HERO', 'Honda AA Hokkaido', 'Honda AA Sendai', 'Honda AA Tokyo', 'IAA Osaka', 'JU Aichi', 'JU Aomori', 'JU Fukuoka', 'JU Fukushima', 'JU Gunma', 'JU Hiroshima', 'JU Hokkaido', 'JU Ibaraki', 'JU Ishikawa', 'JU Kanagawa', 'JU Mie', 'JU Miyagi', 'JU Nagano', 'JU Niigata', 'JU Oita', 'JU Saitama', 'JU Shizuoka', 'JU Tochigi', 'JU Toyama', 'JU Yamaguchi', 'KCAA Fukuoka', 'KCAA Kyoto', 'KCAA Minami Kyushu', 'LAA Okayama', 'LAA Shikoku', 'LUM Fukuoka Nyusatsu', 'LUM Hokkaido Nyusatsu', 'LUM Kobe Nyusatsu', 'LUM Nagoya Nyusatsu', 'LUM Tokyo Nyusatsu', 'MIRIVE Aichi', 'MIRIVE Osaka', 'MIRIVE Saitama', 'NAA Fukuoka', 'NAA Nagoya', 'NAA Osaka', 'ORIX Atsugi Nyusatsu', 'ORIX Fukuoka Nyusatsu', 'ORIX Kobe Nyusatsu', 'ORIX Sendai Nyusatsu', 'SAA Sapporo', 'TAA Chubu', 'TAA Hiroshima', 'TAA Hokkaido', 'TAA Hyogo', 'TAA Kanto', 'TAA Kinki', 'TAA Kyushu', 'TAA Minami Kyushu', 'TAA Shikoku', 'TAA Tohoku', 'TAA Yokohama', 'USS Fukuoka', 'USS JAA', 'USS Kobe', 'USS Niigata', 'USS R-Nagoya', 'USS Sapporo', 'USS Tohoku', 'USS Yokohama', 'ZIP Osaka'];
 
+function vcData() { return (typeof CAT !== 'undefined' && CAT && CAT.vc) ? CAT.vc : null; }
+function vcNormKey(s) { return String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[\s\p{P}\p{S}]/gu, ''); }
+const VC_MONTHS = [['январ',1],['феврал',2],['март',3],['апрел',4],['июн',6],['июл',7],['август',8],['сентябр',9],['октябр',10],['ноябр',11],['декабр',12],['january',1],['february',2],['march',3],['april',4],['may',5],['june',6],['july',7],['august',8],['september',9],['october',10],['november',11],['december',12]];
+function vcMonthNum(tok) {
+  const t = String(tok || '').toLowerCase().replace(/ё/g, 'е');
+  if (t === 'май' || t === 'мая' || t === 'may') return 5;
+  for (const [k, v] of VC_MONTHS) if (t.startsWith(k)) return v;
+  return null;
+}
+function vcIsoDate(s) {
+  const raw = String(s || '').trim();
+  let m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(raw);
+  if (m) return `${m[3]}-${String(m[2]).padStart(2,'0')}-${String(m[1]).padStart(2,'0')}`;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  return null;
+}
+function vcAddDays(iso, delta) {
+  const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + delta);
+  return d.toISOString().slice(0, 10);
+}
+function vcTodayIso(todayIso) {
+  if (todayIso) return todayIso;
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+let _vcBodyIndexRef = null, _vcBodyIndex = null;
+function vcBodyIndex(vc) {
+  if (_vcBodyIndexRef === vc && _vcBodyIndex) return _vcBodyIndex;
+  const idx = {};
+  for (const b of (vc.brands || [])) for (const mo of (b.models || [])) for (const g of (mo.generations || [])) {
+    for (const code of (g.body_codes || [])) {
+      const c = String(code).toUpperCase();
+      (idx[c] = idx[c] || []).push({ brand: b.name, model: mo.name, gen: g });
+    }
+  }
+  _vcBodyIndexRef = vc; _vcBodyIndex = idx;
+  return idx;
+}
+
 function toNumber(s, mult) {
   s = String(s ?? '').replace(/[\s\u00a0]/g, '').replace(',', '.');
   if (s === '') return null;
@@ -290,11 +354,14 @@ function multValue(tok) {
   if (['m', 'м', 'млн', 'миллион', 'миллиона', 'миллионов'].includes(t)) return 1000000;
   return null;
 }
-function parseSmartQuery(query, rates) {
+function parseSmartQuery(query, rates, todayIso) {
   rates = rates || S.rates;
+  const vc = vcData();
+  const today = vcTodayIso(todayIso);
   const original = String(query || '').trim();
   const filters = {};
   const recognized = [];
+  const candidates = [];
   const w = { s: original.toLowerCase().replace(/ё/g, 'е') };
   const cut = (a, b, field, label, value) => {
     recognized.push({ text: w.s.slice(a, b), field, label, value });
@@ -316,9 +383,52 @@ function parseSmartQuery(query, rates) {
     return Math.round(jpy);
   };
 
-  // лот
-  let q = find(String.raw`(?:(?:лот|lot)\s*№?|bid\s*[:=]?|№\s*лота)\s*(\d{2,})`);
+  // лот / № аукционного листа
+  let q = find(String.raw`(?:(?:лот|lot|лист)\s*№?|bid\s*[:=]?|№\s*(?:лота|листа)?)\s*(\d{2,})`);
   if (q) { filters.bid = q.g(1); cut(q.start, q.end, 'bid', 'Лот №', q.g(1)); }
+
+  // дата торгов (stDt1/stDt2, формат сайта YYYY-MM-DD)
+  let dateDone = false;
+  q = find(String.raw`(?<![\d.])(\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{2}-\d{2})\s*(?:[-–—]|по|до)\s*(\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{2}-\d{2})(?![\d.])`);
+  if (q) {
+    const d1 = vcIsoDate(q.g(1)), d2 = vcIsoDate(q.g(2));
+    if (d1 && d2) {
+      const a = d1 < d2 ? d1 : d2, b = d1 < d2 ? d2 : d1;
+      filters.stDt1 = a; filters.stDt2 = b;
+      cut(q.start, q.end, 'st_dt', 'Дата торгов', `${a}–${b}`);
+      dateDone = true;
+    }
+  }
+  if (!dateDone) {
+    q = find(String.raw`(?<![а-яa-z])(январ[а-яё]*|феврал[а-яё]*|март[а-яё]*|апрел[а-яё]*|ма[йя]|июн[а-яё]*|июл[а-яё]*|август[а-яё]*|сентябр[а-яё]*|октябр[а-яё]*|ноябр[а-яё]*|декабр[а-яё]*|january|february|march|april|may|june|july|august|september|october|november|december)\s+((?:19|20)\d{2})(?![а-яa-z0-9])`);
+    if (q) {
+      const mon = vcMonthNum(q.g(1)), yr = parseInt(q.g(2), 10);
+      if (mon) {
+        const last = new Date(Date.UTC(yr, mon, 0)).getUTCDate();
+        const d1 = `${yr}-${String(mon).padStart(2,'0')}-01`, d2 = `${yr}-${String(mon).padStart(2,'0')}-${String(last).padStart(2,'0')}`;
+        filters.stDt1 = d1; filters.stDt2 = d2;
+        cut(q.start, q.end, 'st_dt', 'Дата торгов', `${d1}–${d2}`);
+        dateDone = true;
+      }
+    }
+  }
+  if (!dateDone) {
+    q = find(String.raw`(?<![а-яa-z])(?:за\s+)?(неделю|7\s*дней|месяц|30\s*дней)(?![а-яa-z])`);
+    if (q && /за/.test(q.g(0).toLowerCase())) {
+      const days = /недел|7/.test(q.g(1).toLowerCase()) ? 6 : 29;
+      const d1 = vcAddDays(today, -days), d2 = today;
+      filters.stDt1 = d1; filters.stDt2 = d2;
+      cut(q.start, q.end, 'st_dt', 'Дата торгов', `${d1}–${d2}`);
+      dateDone = true;
+    }
+  }
+  if (!dateDone) {
+    q = find(String.raw`(?<![\d.])(\d{1,2}\.\d{1,2}\.\d{4})(?![\d.])`);
+    if (q) {
+      const d1 = vcIsoDate(q.g(1));
+      if (d1) { filters.stDt1 = d1; filters.stDt2 = d1; cut(q.start, q.end, 'st_dt', 'Дата торгов', d1); }
+    }
+  }
 
   // годы
   q = find(String.raw`(?<!\d)((?:19|20)\d{2})\s*[-–—]\s*((?:19|20)\d{2})(?!\d)`);
@@ -439,10 +549,18 @@ function parseSmartQuery(query, rates) {
     if (q) { filters.colour = en; cut(q.start, q.end, 'colour', 'Цвет', en); break; }
   }
 
-  // аукционы
-  const aucSet = [...new Set([...DEFAULT_AUCTIONS, ...CAT.au])].sort((a, b) => b.length - a.length);
+  // аукционы (старые названия — как раньше; новые из VehicleCatalog — точным совпадением)
+  const legacyAuc = [...new Set(DEFAULT_AUCTIONS)].sort((a, b) => b.length - a.length);
+  const legacyAucLower = new Set(legacyAuc.map((a) => a.toLowerCase()));
+  const liveAuc = [...new Set([...(vc ? (vc.auctions && vc.auctions.all) || [] : []), ...CAT.au])]
+    .filter((a) => !legacyAucLower.has(a.toLowerCase())).sort((a, b) => b.length - a.length);
   const foundAuc = [];
-  for (const a of aucSet) {
+  for (const a of liveAuc) {
+    const pat = String.raw`(?<![\w])` + escapeRe(a.toLowerCase()).replace(/ /g, String.raw`\s+`) + String.raw`(?![\w])`;
+    q = find(pat);
+    if (q) { foundAuc.push(a); cut(q.start, q.end, 'auctions', 'Аукцион', a); }
+  }
+  for (const a of legacyAuc) {
     const pat = String.raw`(?<![\w])` + escapeRe(a.toLowerCase()).replace(/ /g, String.raw`\s+`) + String.raw`(?![\w])`;
     q = find(pat);
     if (q) { foundAuc.push(a); cut(q.start, q.end, 'auctions', 'Аукцион', a); }
@@ -451,7 +569,7 @@ function parseSmartQuery(query, rates) {
     q = find(String.raw`(?<![a-zа-я])(uss|taa|caa|ju|naa|kcaa|mirive|lum|zip|auncet)(?![a-zа-я])`);
     if (q) {
       const prefix = q.g(1).toUpperCase();
-      const exp = aucSet.filter((a) => a.toUpperCase().startsWith(prefix + ' '));
+      const exp = legacyAuc.filter((a) => a.toUpperCase().startsWith(prefix + ' '));
       if (exp.length) {
         foundAuc.push(...exp);
         cut(q.start, q.end, 'auctions', 'Аукционы', exp.join(', '));
@@ -466,6 +584,7 @@ function parseSmartQuery(query, rates) {
   const brandPatterns = brandUpper.map((up, i) => [up.toLowerCase(), brandUpper[i]]);
   for (const [ru, en] of Object.entries(RU_BRANDS)) if (brandUpper.includes(en)) brandPatterns.push([ru, en]);
   brandPatterns.sort((a, b) => b[0].length - a[0].length);
+  const legacyBrandAliases = new Set(brandPatterns.map((x) => x[0].toLowerCase()));
   const foundBrands = [];
   for (const [alias, canonical] of brandPatterns) {
     q = find(String.raw`(?<![a-zа-я0-9])` + escapeRe(alias) + String.raw`(?![a-zа-я0-9])`);
@@ -473,6 +592,30 @@ function parseSmartQuery(query, rates) {
       if (!foundBrands.includes(canonical)) foundBrands.push(canonical);
       cut(q.start, q.end, 'vendors', 'Марка', canonical);
       if (foundBrands.length >= 5) break;
+    }
+  }
+  if (vc) {
+    const extra = [];
+    for (const b of (vc.brands || [])) {
+      const canon = String(b.name).toUpperCase();
+      if (!brandUpper.includes(canon)) continue;
+      for (const al of (b.aliases || [])) {
+        const alL = String(al).toLowerCase().trim();
+        if (!alL || legacyBrandAliases.has(alL)) continue;
+        extra.push([alL, canon]);
+      }
+    }
+    const seen = new Set();
+    extra.sort((a, b) => b[0].length - a[0].length);
+    for (const [alias, canonical] of extra) {
+      if (seen.has(alias)) continue; seen.add(alias);
+      const pat = String.raw`(?<![\w\u3040-\u30ff\u4e00-\u9fff])` + escapeRe(alias).replace(/ /g, String.raw`\s+`) + String.raw`(?![\w\u3040-\u30ff\u4e00-\u9fff])`;
+      q = find(pat);
+      if (q) {
+        if (!foundBrands.includes(canonical)) foundBrands.push(canonical);
+        cut(q.start, q.end, 'vendors', 'Марка', canonical);
+        if (foundBrands.length >= 5) break;
+      }
     }
   }
   if (foundBrands.length) filters.vendors = foundBrands;
@@ -505,6 +648,39 @@ function parseSmartQuery(query, rates) {
       if (q) { filters.model = en; cut(q.start, q.end, 'model', 'Модель', en); matchedModel = true; break; }
     }
   }
+  if (!matchedModel && vc) {
+    const brandFilter = new Set(foundBrands.map((b) => String(b).toUpperCase()));
+    const aliasHits = new Map();
+    for (const b of (vc.brands || [])) {
+      const bname = String(b.name).toUpperCase();
+      if (brandFilter.size && !brandFilter.has(bname)) continue;
+      for (const mo of (b.models || [])) {
+        const mname = String(mo.name).toUpperCase();
+        const aliases = [...new Set([mname.toLowerCase(), ...(mo.aliases || []).map((x) => String(x).trim().toLowerCase())])];
+        for (const al of aliases) {
+          if (al.length < 2) continue;
+          if (!/[а-яё\u3040-\u30ff\u4e00-\u9fff]/.test(al)) continue;
+          const pat = String.raw`(?<![\w\u3040-\u30ff\u4e00-\u9fff])` + escapeRe(al).replace(/ /g, String.raw`\s+`) + String.raw`(?![\w\u3040-\u30ff\u4e00-\u9fff])`;
+          q = find(pat);
+          if (q) {
+            const key = `${q.start}|${q.end}|${q.g(0)}`;
+            if (!aliasHits.has(key)) aliasHits.set(key, { start: q.start, end: q.end, text: q.g(0), vals: new Map() });
+            aliasHits.get(key).vals.set(bname + '|' + mname, [bname, mname]);
+          }
+        }
+      }
+    }
+    if (aliasHits.size) {
+      const hit = [...aliasHits.values()].sort((a, b) => (b.end - b.start) - (a.end - a.start))[0];
+      const vals = [...hit.vals.values()].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+      if (vals.length === 1) {
+        filters.model = vals[0][1]; cut(hit.start, hit.end, 'model', 'Модель', vals[0][1]); matchedModel = true;
+      } else {
+        candidates.push({ field: 'model', text: hit.text.trim(), options: vals.map(([bn, mn]) => ({ value: mn, label: `${bn} ${mn}`, brand: bn, model: mn })) });
+        cut(hit.start, hit.end, 'candidates', '', ''); recognized.pop();
+      }
+    }
+  }
 
   // статус
   for (const [ru, en] of [['продан после', 'sold by nego'], ['не продан', 'not sold'], ['продан', 'sold'], ['снят с продажи', 'cancelled'], ['closed', 'closed( for bidding )']]) {
@@ -515,8 +691,162 @@ function parseSmartQuery(query, rates) {
   q = find(String.raw`(?:кузов|код кузова)\s*[:=]?\s*([a-z0-9][a-z0-9-]{1,9})`);
   if (q) { filters.kuzov = q.g(1).toUpperCase(); cut(q.start, q.end, 'kuzov', 'Кузов', filters.kuzov); }
 
+  const blank = (a, b) => { w.s = w.s.slice(0, a) + ' '.repeat(b - a) + w.s.slice(b); };
+  const applyGenFilters = (gf) => {
+    if (!gf) return;
+    for (const k of ['kuzov', 'year_min', 'year_max']) {
+      if (gf[k] === undefined || gf[k] === null) continue;
+      const fk = k === 'year_min' ? 'yearMin' : k === 'year_max' ? 'yearMax' : k;
+      if (filters[fk] !== undefined) continue;
+      if ((k === 'year_min' || k === 'year_max') && (filters.yearMin != null || filters.yearMax != null)) continue;
+      filters[fk] = gf[k];
+    }
+  };
+  const genFiltersFor = (bn, mn, g, bodyCode) => {
+    const out = { vendors: [String(bn).toUpperCase()], model: String(mn).toUpperCase() };
+    const code = bodyCode ? String(bodyCode).toUpperCase() : '';
+    if (code) out.kuzov = code;
+    else if ((g.body_codes || []).length === 1) out.kuzov = String(g.body_codes[0]).toUpperCase();
+    if (g.year_from != null) out.year_min = g.year_from;
+    if (g.year_to != null) out.year_max = g.year_to;
+    return out;
+  };
+
+  if (vc && filters.model) {
+    // поколение по номеру
+    q = find(String.raw`(?<![a-zа-я0-9])(\d)\s*(?:-?е|-?й|-?го)?\s*поколени[а-яё]*`);
+    if (q) {
+      const num = parseInt(q.g(1), 10);
+      const vnames = (filters.vendors || []).map((v) => String(v).toUpperCase());
+      const hits = [];
+      for (const b of (vc.brands || [])) {
+        if (vnames.length && !vnames.includes(String(b.name).toUpperCase())) continue;
+        for (const mo of (b.models || [])) {
+          if (String(mo.name).toUpperCase() !== String(filters.model).toUpperCase()) continue;
+          for (const g of (mo.generations || [])) {
+            if (new RegExp(`^\\s*${num}\\s*поколени`).test(String(g.info || ''))) hits.push([b.name, mo.name, g]);
+          }
+        }
+      }
+      if (hits.length === 1) {
+        applyGenFilters(genFiltersFor(...hits[0]));
+        cut(q.start, q.end, 'generation', 'Поколение', `${num} поколение`);
+      } else if (hits.length > 1) {
+        const codes = [...new Set(hits.map((h) => (h[2].body_codes || []).map((c) => String(c).toUpperCase()).sort().join(',')))];
+        if (codes.length === 1 && codes[0]) {
+          applyGenFilters(genFiltersFor(...hits[0]));
+          cut(q.start, q.end, 'generation', 'Поколение', `${num} поколение`);
+        } else {
+          candidates.push({
+            field: 'generation', text: q.g(0).trim(),
+            options: hits.map(([bn, mn, g]) => ({
+              value: g.name || '', label: `${bn} ${mn} ${g.name || ''} (${g.years || ''})`, brand: bn, model: mn,
+              generation: g.name || '', years: g.years || '', body_codes: (g.body_codes || []).map((c) => String(c).toUpperCase()).join(','),
+            })),
+          });
+          blank(q.start, q.end);
+        }
+      }
+    }
+
+    // код кузова / поколение
+    const bodyIdx = vcBodyIndex(vc);
+    for (const tm of [...w.s.matchAll(/(?<![a-zа-я0-9])([a-z][a-z0-9]{2,5})(?![a-zа-я0-9])/g)]) {
+      const tok = tm[1].toUpperCase();
+      let hits = bodyIdx[tok] ? bodyIdx[tok].slice() : null;
+      if (!hits) continue;
+      const vnames = (filters.vendors || []).map((v) => String(v).toUpperCase());
+      if (vnames.length) hits = hits.filter((h) => vnames.includes(String(h.brand).toUpperCase()));
+      if (filters.model) hits = hits.filter((h) => String(h.model).toUpperCase() === String(filters.model).toUpperCase());
+      if (!hits.length) continue;
+      const modelSetMap = new Map();
+      for (const h of hits) modelSetMap.set(h.brand + '|' + h.model, [h.brand, h.model]);
+      const modelSet = [...modelSetMap.values()].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+      if (modelSet.length > 1) {
+        candidates.push({
+          field: 'generation', text: tm[0].trim(),
+          options: modelSet.map(([bn, mn]) => ({ value: `${bn} ${mn} ${tok}`, label: `${bn} ${mn} ${tok}`, brand: bn, model: mn, code: tok })),
+        });
+        blank(tm.index, tm.index + tm[0].length);
+        continue;
+      }
+      const [bname, mname] = modelSet[0];
+      if (!(filters.vendors || []).length) filters.vendors = [bname];
+      if (!filters.model) filters.model = mname;
+      filters.kuzov = tok;
+      cut(tm.index, tm.index + tm[0].length, 'generation', 'Поколение', tok);
+      break;
+    }
+  }
+
+  if (vc && filters.model && !filters.eqqp) {
+    const vnames = (filters.vendors || []).map((v) => String(v).toUpperCase());
+    const modelEntries = [];
+    for (const b of (vc.brands || [])) {
+      if (vnames.length && !vnames.includes(String(b.name).toUpperCase())) continue;
+      for (const mo of (b.models || [])) if (String(mo.name).toUpperCase() === String(filters.model).toUpperCase()) modelEntries.push(mo);
+    }
+    const trimMap = new Map();
+    for (const mo of modelEntries) for (const g of (mo.generations || [])) for (const t of (g.trims || [])) {
+      const eq = t.eqqp || t.name || '';
+      for (const al of [t.name || '', eq, ...(t.aliases || [])]) {
+        const aln = String(al || '').trim().toLowerCase();
+        if (vcNormKey(aln).length < 2) continue;
+        if (!trimMap.has(aln)) trimMap.set(aln, new Map());
+        trimMap.get(aln).set(`${t.name}|${eq}`, [t.name, eq]);
+      }
+    }
+    const lowS = w.s.toLowerCase();
+    for (const al of [...trimMap.keys()].sort((a, b) => b.length - a.length)) {
+      if (!lowS.includes(al)) continue;
+      const pat = String.raw`(?<![a-zа-я0-9])` + escapeRe(al).replace(/ /g, String.raw`\s+`) + String.raw`(?![a-zа-я0-9])`;
+      q = find(pat);
+      if (!q) continue;
+      const vals = [...trimMap.get(al).values()].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+      const eqs = [...new Set(vals.map((v) => v[1]))];
+      if (vals.length === 1 || eqs.length === 1) {
+        filters.eqqp = vals[0][1];
+        cut(q.start, q.end, 'eqqp', 'Комплектация', eqs[0]);
+        break;
+      } else {
+        candidates.push({
+          field: 'eqqp', text: q.g(0).trim(),
+          options: vals.map(([tn, eq]) => ({ value: eq, label: `${tn} (${eq})`, trim: tn, eqqp: eq })),
+        });
+        blank(q.start, q.end);
+      }
+    }
+  }
+
+  if (!Object.keys(filters).length && !recognized.length && /^\d{3,6}$/.test(original)) {
+    const n = parseInt(original, 10);
+    if (!(n >= 1900 && n <= 2099)) {
+      filters.bid = original;
+      recognized.push({ text: original, field: 'bid', label: 'Лот №', value: original });
+      w.s = ' '.repeat(w.s.length);
+    }
+  }
+
   const unrecognized = w.s.trim().split(/[\s,;]+/).filter(Boolean);
-  return { filters, recognized, unrecognized };
+  const confValues = {
+    vendors: 0.95, model: 0.95, generation: 0.95, kuzov: 0.95, eqqp: 0.85, year: 1.0, year_min: 1.0, year_max: 1.0,
+    colour: 1.0, price_start: 1.0, price_start_min: 1.0, price_start_max: 1.0, probeg_min: 1.0, probeg_max: 1.0,
+    eng_v: 1.0, eng_v_min: 1.0, eng_v_max: 1.0, rate: 1.0, kpp_add: 1.0, auctions: 1.0, bid: 1.0, status: 1.0, st_dt: 1.0,
+  };
+  const confidence = {};
+  for (const rec of recognized) {
+    if (rec.field === 'candidates') continue;
+    confidence[rec.field] = confValues[rec.field] !== undefined ? confValues[rec.field] : 0.9;
+  }
+  let overall = 0;
+  if (Object.keys(confidence).length) {
+    const pcts = Object.values(confidence).map((v) => Math.round(v * 100));
+    let avgPct = Math.floor(pcts.reduce((a, b) => a + b, 0) / pcts.length);
+    if (candidates.length) avgPct = Math.max(0, avgPct - 20);
+    overall = avgPct / 100;
+  }
+  confidence.overall = overall;
+  return { filters, recognized, unrecognized, candidates, confidence };
 }
 
 // ---------- помощник поиска (порт SearchAssist.kt) ----------
@@ -794,6 +1124,7 @@ function viewList(kind) {
     </div>
     <div id="suggest-${kind}"></div>
     <div class="chips mt">${presets}</div>
+    <div class="chips mt"><span class="chip" onclick="App.openVehiclePicker('${kind}')">Подбор по каталогу: Марка → Модель → Поколение → Год → Комплектация</span></div>
     ${brandHtml}
   </section>
   <div class="toolbar">
@@ -815,7 +1146,7 @@ function viewList(kind) {
   ${isStats && d ? viewStatsSummary(d, total) : ''}
   ${!st.loading && d && !lots.length && !st.error ? `<div class="glass empty"><div class="big">Ничего не найдено</div><div>Попробуйте изменить запрос или сбросить фильтры.</div>
       <div class="chips" style="justify-content:center;margin-top:12px"><button class="btn small" onclick="App.resetAll('${kind}')">Сбросить всё</button><button class="btn small" onclick="App.openFilters('${kind}')">Все фильтры</button></div></div>` : ''}
-  ${lots.length ? `<div class="lot-grid">${lots.map((l) => lotCard(l, isStats, st.filters.model || '')).join('')}</div>` : ''}
+  ${lots.length ? `<div class="lot-grid">${lots.map((l) => lotCard(l, isStats, [((st.filters.vendors || [])[0] || ''), st.filters.model || ''].filter(Boolean).join(' '))).join('')}</div>` : ''}
   ${d && pages > 1 ? `<div class="pager"><button class="btn small" ${st.page <= 1 ? 'disabled' : ''} onclick="App.goPage('${kind}', ${st.page - 1})">← Назад</button>
       <span class="muted">Стр. ${st.page} из ${pages}</span>
       <button class="btn small" ${st.page >= pages ? 'disabled' : ''} onclick="App.goPage('${kind}', ${st.page + 1})">Вперёд →</button></div>` : ''}
@@ -1077,7 +1408,7 @@ function renderFiltersModal() {
         <label class="field"><span>Статус</span><select onchange="App.draftSet('status', this.value)">${pairOpts(statuses, d.status, 'Любой')}</select></label>
         <label class="field"><span>Цвет</span><select onchange="App.draftSet('colour', this.value)">${pairOpts(colours, d.colour, 'Любой')}</select></label>
         <label class="field"><span>Кузов (код)</span><input value="${esc(d.kuzov || '')}" placeholder="например DBA-NSP160" oninput="App.draftSet('kuzov', this.value)"></label>
-        <label class="field"><span>№ лота</span><input value="${esc(d.bid || '')}" inputmode="numeric" placeholder="10028" oninput="App.draftSet('bid', this.value)"></label>
+        <label class="field"><span>№ аукционного листа</span><input value="${esc(d.bid || '')}" inputmode="numeric" placeholder="38111" oninput="App.draftSet('bid', this.value)"></label>
       </div>
       <div class="section-title">Диапазоны</div>
       <div class="grid2">
@@ -1096,9 +1427,9 @@ function renderFiltersModal() {
       <div class="grid2">
         <label class="field"><span>Широкие строки (lhw)</span><select onchange="App.draftSet('lhw', this.value)"><option value="">Любое</option><option value="0" ${d.lhw === '0' ? 'selected' : ''}>Нет</option><option value="1" ${d.lhw === '1' ? 'selected' : ''}>Да</option></select></label>
         <label class="field"><span>Санкционный (sanction)</span><select onchange="App.draftSet('sanction', this.value)"><option value="">Любое</option><option value="0" ${d.sanction === '0' ? 'selected' : ''}>Нет</option><option value="1" ${d.sanction === '1' ? 'selected' : ''}>Да</option></select></label>
-        <label class="field"><span>Комплектация (eqqp)</span><input value="${esc(d.eqqp || '')}" oninput="App.draftSet('eqqp', this.value)"></label>
-        <label class="field"><span>Дата с (stDt1)</span><input value="${esc(d.stDt1 || '')}" placeholder="2026-12-01" oninput="App.draftSet('stDt1', this.value)"></label>
-        <label class="field"><span>Дата по (stDt2)</span><input value="${esc(d.stDt2 || '')}" placeholder="2026-12-31" oninput="App.draftSet('stDt2', this.value)"></label>
+        <label class="field"><span>Комплектация</span><input value="${esc(d.eqqp || '')}" placeholder="например RS, LX" oninput="App.draftSet('eqqp', this.value)"></label>
+        <label class="field"><span>Дата торгов от</span><input value="${esc(d.stDt1 || '')}" placeholder="ГГГГ-ММ-ДД" oninput="App.draftSet('stDt1', this.value)"></label>
+        <label class="field"><span>Дата торгов до</span><input value="${esc(d.stDt2 || '')}" placeholder="ГГГГ-ММ-ДД" oninput="App.draftSet('stDt2', this.value)"></label>
       </div>
     </div>
     <div class="sheet-foot"><button class="btn ghost" onclick="App.resetDraft()">Сбросить</button><span class="spacer"></span><button class="btn primary" onclick="App.applyFilters()">Применить</button></div>
@@ -1169,6 +1500,90 @@ function applyFilters() {
 function resetDraft() {
   S.draft = S.draftKind === 'st' ? { status: 'sold' } : {};
   renderFiltersModal();
+}
+
+// ---------- подбор по каталогу (дром-стиль: марка → модель → поколение → год → комплектация) ----------
+function openVehiclePicker(kind) {
+  S.vp = { kind, brand: null, model: null, gen: null, q: '' };
+  renderVehiclePicker();
+}
+function vpApply(f) {
+  const kind = S.vp.kind;
+  S[kind].filters = cleanFilters(mergeParsed(S[kind].filters || {}, f));
+  S[kind].page = 1;
+  closeOverlay();
+  log('UI', 'Подбор по каталогу', `фильтров ${activeCount(S[kind].filters)}`);
+  S.tab = kind === 'st' ? 'st' : 'auctions'; S.view = '';
+  updateTopbar(); updateNav(); renderMain(); loadList(kind);
+}
+function vpPickBrand(name) { S.vp.brand = name; S.vp.model = null; S.vp.gen = null; S.vp.q = ''; renderVehiclePicker(); }
+function vpPickModel(name) { S.vp.model = name; S.vp.gen = null; S.vp.q = ''; renderVehiclePicker(); }
+function vpPickGen(i, code) {
+  const vc = vcData(); if (!vc) return;
+  const b = vc.brands.find((x) => x.name === S.vp.brand);
+  const m = b && b.models.find((x) => x.name === S.vp.model);
+  if (i < 0 && b && m) { vpApply({ vendors: [b.name.toUpperCase()], model: String(m.name).toUpperCase() }); return; }
+  const g = m && m.generations[i]; if (!g) return;
+  const f = { vendors: [b.name.toUpperCase()], model: String(m.name).toUpperCase() };
+  if (code) f.kuzov = code; else if ((g.body_codes || []).length === 1) f.kuzov = String(g.body_codes[0]).toUpperCase();
+  if (g.year_from != null) f.yearMin = g.year_from;
+  if (g.year_to != null) f.yearMax = g.year_to;
+  vpApply(f);
+}
+function vpPickTrim(i, ti, code) {
+  const vc = vcData(); if (!vc) return;
+  const b = vc.brands.find((x) => x.name === S.vp.brand);
+  const m = b && b.models.find((x) => x.name === S.vp.model);
+  const g = m && m.generations[i]; const t = g && g.trims[ti]; if (!g || !t) return;
+  const f = { vendors: [b.name.toUpperCase()], model: String(m.name).toUpperCase(), eqqp: t.eqqp || t.name };
+  if (code) f.kuzov = code; else if ((g.body_codes || []).length === 1) f.kuzov = String(g.body_codes[0]).toUpperCase();
+  if (g.year_from != null) f.yearMin = g.year_from; if (g.year_to != null) f.yearMax = g.year_to;
+  vpApply(f);
+}
+function vpSearch(val) {
+  S.vp.q = String(val || '').trim().toLowerCase();
+  const body = $('#vp-list');
+  if (body) body.innerHTML = vpHtmlList();
+}
+function vpHtmlList() {
+  const vc = vcData(); if (!vc) return '<div class="muted">Каталог не загружен</div>';
+  const vp = S.vp, q = vp.q;
+  const b = vp.brand ? vc.brands.find((x) => x.name === vp.brand) : null;
+  const m = b && vp.model ? b.models.find((x) => x.name === vp.model) : null;
+  if (!b) {
+    const list = vc.brands.filter((x) => !q || x.name.toLowerCase().includes(q) || (x.aliases || []).some((a) => String(a).toLowerCase().includes(q)));
+    return `<div class="chips">${list.map((x) => `<span class="chip" onclick="App.vpPickBrand(${J(x.name)})">${esc(x.name)} <span class="muted">${x.models.length}</span></span>`).join('')}</div>`;
+  }
+  if (!m) {
+    const models = b.models.filter((x) => !q || x.name.toLowerCase().includes(q) || (x.aliases || []).some((a) => String(a).toLowerCase().includes(q)));
+    return `<div class="chips"><span class="chip" onclick="App.vpPickBrand(${J(vp.brand)})">← ${esc(b.name)}</span></div>` +
+      `<div class="chips mt">${models.map((x) => `<span class="chip" onclick="App.vpPickModel(${J(x.name)})">${esc(x.name)} <span class="muted">${x.count || ''}</span>${x.catalog_status !== 'loaded' ? ' <span class="muted">· не загружены</span>' : ''}</span>`).join('')}</div>`;
+  }
+  const head = `<div class="chips"><span class="chip" onclick="App.vpPickBrand(${J(vp.brand)})">← ${esc(b.name)}</span><span class="chip" onclick="App.vpPickModel(${J(vp.model)})">${esc(m.name)}</span></div>`;
+  if (!(m.generations || []).length) {
+    return head + `<div class="glass panel mt">Поколения и комплектации не загружены (${esc(m.catalog_note || 'нет данных drom.ru')}). Доступен выбор марки, модели и года.</div>` +
+      `<div class="row mt"><button class="btn primary" onclick="App.vpPickGen(-1)">Применить марку и модель</button></div>`;
+  }
+  const genHtml = m.generations.map((g, i) => {
+    const codes = (g.body_codes || []).map((c) => `<span class="chip" onclick="App.vpPickGen(${i}, ${J(c)})">${esc(c)}</span>`).join(' ');
+    const trims = (g.trims || []).length
+      ? `<div class="chips mt">${g.trims.map((t, ti) => `<span class="chip" onclick="App.vpPickTrim(${i}, ${ti})">${esc(t.name)}</span>`).join('')}</div>`
+      : `<div class="muted">Комплектации не загружены</div>`;
+    return `<div class="glass panel mt"><div><b>${esc(g.name)}</b></div><div class="muted">${esc(g.years || '')} · кузова: ${esc((g.body_codes || []).join(', ') || '—')}</div>
+      <div class="chips mt"><span class="chip active" onclick="App.vpPickGen(${i})">Модель + годы</span>${codes}</div>${trims}</div>`;
+  }).join('');
+  return head + genHtml;
+}
+function renderVehiclePicker() {
+  const kind = S.vp.kind;
+  openOverlay(`<div class="sheet" onclick="event.stopPropagation()">
+    <div class="sheet-head"><div class="sheet-title">Подбор по каталогу · ${kind === 'st' ? 'Статистика' : 'Аукционы'}</div><button class="btn small ghost" onclick="App.closeOverlay()">✕</button></div>
+    <div class="sheet-body">
+      <input id="vp-q" placeholder="Поиск марки или модели…" value="${esc(S.vp.q)}" oninput="App.vpSearch(this.value)" autocomplete="off">
+      <div id="vp-list" class="mt">${vpHtmlList()}</div>
+    </div>
+    <div class="sheet-foot"><span class="muted">Все ${(vcData() && vcData().brands.length) || 0} марок и ${((vcData() && vcData().brands) || []).reduce((n, b) => n + b.models.length, 0)} моделей</span><span class="spacer"></span><button class="btn" onclick="App.closeOverlay()">Закрыть</button></div>
+  </div>`);
 }
 
 // ---------- сохранённые поиски ----------
@@ -1813,7 +2228,7 @@ const App = {
   init: async function () {
     S = freshState();
     applyTheme(S.theme);
-    try { CAT = await (await fetch('./catalog.json')).json(); initCatalog(); } catch (e) { console.error('catalog', e); }
+    try { CAT = await (await fetch('./catalog.json')).json(); initCatalog(); await loadVehicleCatalog(); } catch (e) { console.error('catalog', e); }
     await discoverRelay();
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
     window.addEventListener('beforeinstallprompt', (e) => {
@@ -1873,6 +2288,7 @@ const App = {
   togglePresetAction, clearBrands, toggleBrand, toggleModel, removeChip,
   openLot, closeDetail, calcForLot, toggleCompareById, openCompare, compareRemove, compareClear, closeOverlay,
   openFilters, applyFilters, resetDraft, draftToggleBrand, draftToggleAuction, draftSet, domFilter,
+  openVehiclePicker, vpPickBrand, vpPickModel, vpPickGen, vpPickTrim, vpSearch,
   openSaved, saveCurrentSearch, applySaved, checkSaved, deleteSaved,
   setFavList, loadFavorites, favPage, removeFavorite, toggleFavorite, saveNote,
   onGalleryScroll, galleryTo, openSheetModal, calcInput, calcCheck, runCalc,
