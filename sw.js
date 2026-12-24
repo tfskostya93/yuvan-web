@@ -1,5 +1,5 @@
 /* Yuvan PWA service worker: кэш оболочки, API — только сеть */
-const CACHE = 'yuvan-web-v5';
+const CACHE = 'yuvan-web-v6';
 const SHELL = ['./', './index.html', './style.css', './app.js', './catalog.json', './vehicle_catalog.json', './vehicle_catalog.sha256', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {
